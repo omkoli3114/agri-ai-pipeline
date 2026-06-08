@@ -8,34 +8,13 @@ import logging
 from typing import Dict, List, Any
 from langdetect import detect, LangDetectException
 from config import get_api_key, has_api_key, get_model_name
+from vector_store import search_documents
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("krishimitra.pipeline")
 
-# Small built-in docset for demo. You can later point this to a proper doc store.
-BUILTIN_DOCS = [
-    {
-        "id": "d1",
-        "source": "Agmarknet",
-        "text": "Onion price in Pune market on 2025-08-01 was INR 1200 per quintal.",
-        "summary": "Onion price Pune 1200/qtl",
-        "keywords": ["onion", "pune", "price"]
-    },
-    {
-        "id": "d2",
-        "source": "IMD",
-        "text": "Rain forecast for Pune district: 70% chance of rain in next 48 hours.",
-        "summary": "Pune rain 70% next 48h",
-        "keywords": ["rain", "pune", "forecast"]
-    },
-    {
-        "id": "d3",
-        "source": "KVK",
-        "text": "To manage cotton pests after rain, drain water from fields, use neem oil spray (5%) and consult local extension before chemical application.",
-        "summary": "Cotton pest control after rain: drain water, neem spray 5%.",
-        "keywords": ["cotton", "pest", "neem", "spray", "drain"]
-    }
-]
+# Documents are now handled by vector_store.py
+
 
 # ---------- Pipeline steps ----------
 def capture_input(query: str, input_type: str) -> str:
@@ -66,20 +45,8 @@ def detect_language_and_entities(text: str, hint_lang: str = None) -> Dict[str, 
     return {"language": lang, "entities": entities}
 
 def retrieve_docs(query: str, docs: List[Dict] = None, top_k: int = 3) -> List[Dict]:
-    # Very lightweight keyword matching ranker for demo.
-    docs = docs or BUILTIN_DOCS
-    q_tokens = set(re.findall(r"\w+", query.lower()))
-    scored = []
-    for d in docs:
-        kw = set(d.get("keywords", [])) | set(re.findall(r"\w+", d.get("text", "").lower()))
-        score = len(q_tokens & kw)
-        scored.append((score, d))
-    scored.sort(key=lambda x: x[0], reverse=True)
-    results = [item for score, item in scored if score > 0][:top_k]
-    # If no matches at all, return top K generic docs
-    if not results:
-        results = docs[:top_k]
-    logger.info(f"[Step 3] Retrieved {len(results)} docs (top_k={top_k}).")
+    results = search_documents(query, n_results=top_k)
+    logger.info(f"[Step 3] Retrieved {len(results)} docs from ChromaDB (top_k={top_k}).")
     return results
 
 def build_prompt(query: str, nlu: Dict, docs: List[Dict], location: str = None) -> str:
@@ -151,7 +118,7 @@ def parse_model_output(raw_text: str) -> Dict[str, Any]:
     sms = (short + " " + (citations[0] if citations else ""))[:160]
     return {"short_answer": short, "explanation": explanation, "citations": citations, "sms_text": sms}
 
-def process_query(query: str, input_type: str = "sms", user_category: str = "B", location: str = None, lang_hint: str = None) -> Dict[str, Any]:
+def process_query(query: str, input_type: str = "sms", user_category: str = "B", location: str = None, lang_hint: str = None, farmer_data: Dict = None) -> Dict[str, Any]:
     """
     Runs the full pipeline and returns a dict containing each step's output.
     """
@@ -188,7 +155,21 @@ def process_query(query: str, input_type: str = "sms", user_category: str = "B",
 
     # 6. Tailor for user category (e.g., shorten for SMS)
     sms_text = steps["final_answer"].get("sms_text", "")[:160]
-    steps["delivery"] = {"sms_text": sms_text, "full_text": steps["final_answer"].get("short_answer") + " " + steps["final_answer"].get("explanation", "")}
+    full_text = steps["final_answer"].get("short_answer", "") + " " + steps["final_answer"].get("explanation", "")
+    
+    # Check mock notification preferences
+    mock_notification = None
+    if farmer_data:
+        pref = farmer_data.get("notification_preference", "sms")
+        phone = farmer_data.get("phone_number")
+        logger.info(f"*** MOCK SENDING {pref.upper()} TO {phone} ***\nMessage: {sms_text if pref == 'sms' else full_text}")
+        mock_notification = f"Sent via {pref.upper()} to {phone}"
+
+    steps["delivery"] = {
+        "sms_text": sms_text, 
+        "full_text": full_text,
+        "notification_status": mock_notification
+    }
 
     logger.info("[Pipeline] Completed processing query.")
     return steps

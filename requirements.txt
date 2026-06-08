@@ -1,0 +1,11 @@
+fastapi
+pydantic
+uvicorn
+python-dotenv
+langdetect
+google-genai
+streamlit
+requests
+sqlalchemy
+chromadb
+sentence-transformers
